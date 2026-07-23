@@ -1,0 +1,33 @@
+# Python / AIPerf local env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Secrets / local config
+config.env
+.env
+.env.*
+
+# Benchmark outputs (keep directory via .gitkeep)
+outputs/*
+!outputs/.gitkeep
+
+# Large downloaded traces (keep directory layout)
+traces/chat/*.jsonl
+traces/agentic/*.jsonl
+
+# Optional: AIPerf default artifact dumps
+artifacts/
+*.log
