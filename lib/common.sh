@@ -173,6 +173,29 @@ summarize_export() {
   fi
 }
 
+# Re-write summary.md after plots so image/*.png are embedded.
+refresh_summary_md() {
+  local run_dir="$1"
+  local title="$2"
+  local highlight_kv="${3:-0}"
+  if [[ "${highlight_kv}" == "1" ]]; then
+    python3 "${PROJECT_DIR}/lib/summarize.py" \
+      --refresh-md \
+      --run-dir "${run_dir}" \
+      --title "${title}" \
+      --ttft-p99-ms "${TTFT_P99_MS}" \
+      --tpot-p99-ms "${TPOT_P99_MS}" \
+      --highlight-kv
+  else
+    python3 "${PROJECT_DIR}/lib/summarize.py" \
+      --refresh-md \
+      --run-dir "${run_dir}" \
+      --title "${title}" \
+      --ttft-p99-ms "${TTFT_P99_MS}" \
+      --tpot-p99-ms "${TPOT_P99_MS}"
+  fi
+}
+
 export PROJECT_DIR REPO_ROOT RESULTS_ROOT TRACES_DIR
 export DYNAMO_URL MODEL API_KEY ENDPOINT_TYPE
 export TTFT_P99_MS TPOT_P99_MS REQUEST_TIMEOUT_S

@@ -118,5 +118,7 @@ python3 "${SCRIPT_DIR}/lib/plot_metrics.py" \
   --out-dir "${RUN_DIR}/image" \
   --mode agentic || true
 
+refresh_summary_md "${RUN_DIR}" "02_agentic" 1 || true
+
 echo "[done] results: ${RUN_DIR}"
-echo "[note] 重点看 summary.md 中的 cached_tokens_avg / kv_hit_ratio_pct；若 client_kv=unavailable 表示入口未返回 cached_tokens。"
+echo "[note] 重点看 summary.md 中的 cached_tokens / kv hit；若 client_kv=unavailable 表示入口未返回 cached_tokens。"

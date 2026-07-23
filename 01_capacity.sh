@@ -107,6 +107,8 @@ python3 "${SCRIPT_DIR}/lib/plot_metrics.py" \
   --out-dir "${RUN_DIR}/image" \
   --mode capacity || true
 
+refresh_summary_md "${RUN_DIR}" "01_capacity" 0 || true
+
 python3 "${SCRIPT_DIR}/lib/suggest_speedup.py" \
   --metrics-csv "${RUN_DIR}/metrics.csv" \
   --out-json "${RUN_DIR}/speedup_suggestions.json" || true

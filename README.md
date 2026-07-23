@@ -8,21 +8,19 @@
 
 采用「合成定界 → 真实 trace 验收」两段法：
 
-1. 用可控的合成负载扫并发与序列长度，得到 SLA（默认 TTFT p99 &lt; 500ms、TPOT p99 &lt; 50ms）下的容量边界。  
+1. 用可控的合成负载扫并发与序列长度，得到 SLA（默认 TTFT / TPOT）下的容量边界。  
 2. 用公开生产 trace 按时间戳回放，并在合成定界附近做速率缩放，验证突发与真实分布是否外推得住。
 
-**定界时优先看 goodput，而不是裸 RPS。** goodput（DistServe 口径）= 单位时间内**同时满足**配置 SLA 的请求速率；本套件默认 SLO 为 TTFT / TPOT（`config.env` 里的 `TTFT_P99_MS` / `TPOT_P99_MS`），运行时传给 AIPerf `--goodput`。裸吞吐可能在延迟已炸时仍继续涨，goodput 才会在 SLA 边界附近拐头——读 `01` / `03` 时以 goodput 与 `summary.md` 里的 `SLA PASS/FAIL` 为准。
+定界时优先看 **goodput**（满足 SLA 的请求速率）和 `summary.md` 的 `PASS/FAIL`，不要只看裸 RPS。阈值在 `config.env` 里改（见下）。合成阶段默认用 concurrency 摸上限，不做 poisson/gamma（突发交给 `03`）。
 
-四个脚本各回答一个问题，避免重复扫同一维度：
+## 脚本做什么
 
-| 脚本 | 问题 |
-|------|------|
-| `00_smoke.sh` | 入口与鉴权是否可用 |
-| `01_capacity.sh` | 普通对话下 SLA 内并发 / **goodput** 上限 |
-| `02_agentic.sh` | 多轮 + 前缀复用下的表现，**重点看 KV cache 命中（cached_tokens）** |
-| `03_trace.sh` | 真实 trace 下结论是否站得住 |
-
-合成阶段默认用 concurrency 摸上限，不做 poisson/gamma 到达过程（突发交给 `03`）。
+| 脚本 | 一句话 | 测什么 / 看什么 |
+|------|--------|----------------|
+| `00_smoke.sh` | 通路冒烟：入口、模型名、流式、鉴权是否可用 | 发极少合成请求（默认 ISL/OSL 很小、1 并发 1 请求）。看能否跑通、有无鉴权/超时错误；不用于定界。 |
+| `01_capacity.sh` | 普通对话容量扫参，找 SLA 内并发与 goodput 上限 | 对 `ISL×OSL×concurrency` 网格各跑约 `2×concurrency` 条单轮合成请求（streaming），汇总 TTFT/TPOT/**goodput**/吞吐与 SLA，出图并尽量给 `03` 的 speedup 建议。看各长度组合下 **goodput 仍高且 SLA PASS** 的最大并发（C_max）；档间默认冷却 10s。 |
+| `02_agentic.sh` | 多轮 + 前缀复用画像，重点看 KV 命中 | 在接近 `01` C_max 的少量并发上，扫 `REUSE_LIST`，构造长前缀（默认 ~32k）+ 多轮会话。看 `cached_tokens` / kv hit%、首轮 vs 后续轮，以及相对 `01` 是否掉得多（亲和/前缀 cache）；字段缺失会标 `client_kv: unavailable`。 |
+| `03_trace.sh` | 真实 trace 缩放回放，验收合成结论能否外推 | 本地优先加载 Mooncake（对话）与 Bailian qwen_coder（agentic），按时间戳 + `SPEEDUP_LIST` 回放，默认约 `REPLAY_DURATION_S=600` 墙钟。看 1.0× / 加压后延迟与 goodput 是否仍接近 `01` 定界；突发与真实长度分布是否打穿。 |
 
 ## 快速开始
 
@@ -42,7 +40,7 @@ cp config.env.example config.env
 ./03_trace.sh             # 本地 traces/ 优先；缺失则下载
 
 # 3. 看结果（每次运行结束终端会打印 [done] results: <路径>）
-# 优先打开该目录下的 summary.md —— SLA 对比表 / goodput / 建议 C_max
+# 优先打开该目录下的 summary.md —— SLA/goodput 对比表 + 嵌入的可视化图
 #   例: outputs/01_capacity/20260724_120000/summary.md
 # 同目录还有: metrics.csv, image/, logs/console.log, raw/
 ls -lt outputs/01_capacity/*/summary.md | head
@@ -52,44 +50,33 @@ ls -lt outputs/01_capacity/*/summary.md | head
 
 结果目录：`outputs/<脚本名>/<YYYYMMDD_HHMMSS>/`。其中 **`summary.md` 是给人读的主报告**（SLA PASS/FAIL、goodput、分面对比）；另有 `metrics.csv` / `summary.json`、`image/`、`logs/console.log`、`raw/`。
 
-## 指标：SLA 与 goodput
-
-| 项 | 说明 |
-|----|------|
-| SLA 阈值 | `TTFT_P99_MS`（默认 500）、`TPOT_P99_MS`（默认 50），写在 `config.env` |
-| AIPerf 采集 | 每次 `profile` 带 `--goodput 'time_to_first_token:<TTFT> inter_token_latency:<TPOT>'` |
-| 套件判定 | `lib/summarize.py` 用同阈值标每档 `sla_pass`；终端与 `summary.md` 打印 `PASS`/`FAIL` |
-| 怎么用 | 找 `01` 各 ISL×OSL 下 **goodput 仍高且 SLA 仍 PASS** 的最大并发，当作 C_max；不要只看 RPS/TPS 峰值 |
-
-改 SLA 只需改 `config.env` 两行，无需改脚本逻辑。
-
-## 可视化
-
-脚本跑完会自动出图（`lib/plot_metrics.py` → 当次结果目录的 `image/`），无需另开命令：
-
-| 脚本 | 图放哪 | 画什么 |
-|------|--------|--------|
-| `01_capacity` | `outputs/01_capacity/<ts>/image/capacity_isl*_osl*.png` | 按 ISL×OSL 分面：TTFT p99 / TPOT p99 / RPS **vs 并发** |
-| `02_agentic` | `outputs/02_agentic/<ts>/image/agentic_kv.png` | KV hit% / `cached_tokens` / TTFT **vs 复用率×并发** |
-| `03_trace` | `outputs/03_trace/<ts>/image/trace_*.png` | TTFT / TPOT / RPS **vs speedup**（按 chat / agentic） |
-
-读图时：`01` 看延迟拐点与吞吐是否同向；结合 `summary.md` 的 SLA 列判断 goodput 是否已掉。`02` 首看命中率是否随 `REUSE_LIST` 上升。`03` 看放大到达率后延迟是否相对合成定界恶化。
-
-另有两类图：
-
-- **Trace 画像**（一次性）：`traces/analysis/image/*_arrival_rate.png`，到达率随时间（见下文「数据集说明」）。  
-- **AIPerf 官方图**（可选深挖）：对某次 `raw/<档>/` 可再跑 `aiperf plot --paths <该目录> --output <outdir>`（需本机 Chrome/Chromium 供 PNG 导出）。本套件默认 `--no-auto-plot`，避免依赖浏览器；汇总曲线以套件 `image/` 为准。
-
 ## 公共配置 `config.env`
 
-**实验标签放在最前**（写入结果，不修改集群）：
+从 `config.env.example` 复制后按需修改。各字段含义如下。
 
-- `XPYD_LABEL` / `ENGINE_LABEL` / `CLUSTER_NOTE`  
-- `DYNAMO_URL` / `MODEL` / `API_KEY` / `ENDPOINT_TYPE`  
-- `TTFT_P99_MS` / `TPOT_P99_MS`（可改；同时驱动 **goodput SLO** 与套件 SLA 判定）  
-- `RESULTS_ROOT` / `TRACES_DIR` / `REQUEST_TIMEOUT_S`  
+| 变量 | 含义 |
+|------|------|
+| `XPYD_LABEL` | 实验标签：当前 xPyD 拓扑（如 `1P3D`），只写入结果，不改集群 |
+| `ENGINE_LABEL` | 实验标签：引擎名（如 `vllm`），仅作记录 |
+| `CLUSTER_NOTE` | 实验标签：硬件/备注（如 Prefill/Decode 卡型） |
+| `DYNAMO_URL` | 推理入口 Base URL（OpenAI 兼容，可含 `/api/v1`） |
+| `MODEL` | 请求里的模型名 |
+| `API_KEY` | 可选鉴权；**空则不传** `--api-key` |
+| `ENDPOINT_TYPE` | AIPerf 端点类型，本套件默认 `chat` |
+| `TTFT_P99_MS` | TTFT p99 上限（ms，默认 500）。同时用作 AIPerf `--goodput` 的 TTFT SLO，以及 `summary.md` 里 SLA `PASS/FAIL` |
+| `TPOT_P99_MS` | TPOT（ITL）p99 上限（ms，默认 50）。同上，对应 goodput 的 TPOT SLO |
+| `RESULTS_ROOT` | 结果根目录（默认 `./outputs`） |
+| `TRACES_DIR` | 真实 trace 目录（默认 `./traces`） |
+| `REQUEST_TIMEOUT_S` | 单请求超时（秒） |
+| `TOKENIZER` | 客户端分词器（默认 `builtin`；也可填 HF id / 本地路径） |
+| `USE_LEGACY_MAX_TOKENS` | `1` 时请求用 `max_tokens`（兼容部分旧入口）；`0` 用 `max_completion_tokens` |
+| `USE_SERVER_TOKEN_COUNT` | `1` 时指标用服务端 usage 计数，少做客户端 tokenize |
+| `RANDOM_SEED` | 合成数据随机种子，便于复现 |
+| `UI_TYPE` | AIPerf UI：`none` / `simple` / `dashboard`（脚本默认倾向 `none`） |
 
-各脚本顶部另有本实验参数，均带注释；逻辑内不硬编码魔法数。
+**SLA / goodput：** 只改 `TTFT_P99_MS`、`TPOT_P99_MS` 即可；脚本会据此传 `--goodput`，并在 `summary.md` 按同阈值判定。定界时看各档 **goodput 仍高且 SLA PASS** 的最大并发（C_max），不要只盯 RPS。
+
+各脚本顶部另有本实验参数（`ISL_LIST` 等），均带注释，也可用同名环境变量临时覆盖。
 
 ## 默认参数与理由
 
@@ -125,36 +112,6 @@ ls -lt outputs/01_capacity/*/summary.md | head
 | `SPEEDUP_LIST` | `0.5 1.0 1.2` | 到达速率缩放，可改；可参考 `01` 输出建议 |
 | `REPLAY_DURATION_S` | `600` | 默认约 **10 分钟**墙钟；可改 |
 | `MAX_REQUESTS` | `0`（默认不按条数截断，优先时长） | 需要时可设正整数 |
-
-## 脚本说明
-
-### `00_smoke.sh`
-
-最小请求验证 URL、模型名、流式与鉴权。
-
-### `01_capacity.sh`
-
-对每个 `(ISL, OSL, concurrency)`：warmup 后发送约 `2×concurrency` 条合成单轮请求，汇总 TTFT/TPOT/**goodput**/吞吐与 SLA，自动出图，并尽量给出 `03` 的 speedup 建议。档与档之间默认冷却 10s。定界时以 **goodput + SLA PASS** 为准。
-
-### `02_agentic.sh`
-
-在接近容量上限的并发下，扫前缀复用率（及多轮结构），**优先解读 cached_tokens / 命中率**，并对比首轮与后续轮。
-
-### `03_trace.sh`
-
-检测 `traces/` 本地文件；缺失则下载（优先镜像）。对 chat / agentic 两条 trace 按 `SPEEDUP_LIST` 与 `REPLAY_DURATION_S` 回放。
-
-## 调优解读（简表）
-
-| 现象 | 优先怀疑 |
-|------|----------|
-| 短 ISL 即破 TTFT | 入口排队 / Prefill |
-| 仅长 ISL 破 TTFT | Prefill 不足或 xPyD 偏 Decode |
-| TTFT 好、TPOT 破 | Decode 侧不足 |
-| `02` 命中率低且相对 `01` 掉得多 | 会话亲和 / 前缀 cache 未生效 |
-| 合成达标、trace 1.0× 不达标 | 突发或真实长度分布差异 |
-
-变更 xPyD 后更新 `XPYD_LABEL`，优先重跑 `01`（必要时 `02`）。
 
 ## 数据集说明
 
@@ -204,6 +161,18 @@ ls -lt outputs/01_capacity/*/summary.md | head
 更细字段见 `traces/analysis/qwen_coder_analysis.json` 与 `extended_stats.json`。
 
 > 说明：`analyze-trace` 的 hit rate / context 统计依赖 trace 内 `hash_ids` 与 block size 假设，用于理解复用画像；线上真实 `cached_tokens` 以 `02` / `03` 响应侧字段为准。
+
+## 可视化
+
+脚本跑完自动出图到当次 `image/`，并**嵌入同目录 `summary.md`**（出图后会 refresh 一次）：
+
+| 脚本 | 图文件 | 内容 |
+|------|--------|------|
+| `01_capacity` | `image/capacity_isl*_osl*.png` | TTFT p99 / TPOT p99 / RPS vs 并发（按 ISL×OSL） |
+| `02_agentic` | `image/agentic_kv.png` | KV hit% / cached_tokens / TTFT vs 复用率×并发 |
+| `03_trace` | `image/trace_*.png` | TTFT / TPOT / RPS vs speedup |
+
+另有：`traces/analysis/image/*_arrival_rate.png`（trace 到达率画像）；可选对 `raw/<档>/` 再跑 `aiperf plot`（需 Chrome/Chromium）。本套件默认 `--no-auto-plot`。
 
 ---
 

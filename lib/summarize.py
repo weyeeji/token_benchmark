@@ -285,12 +285,33 @@ def write_summary_md(
                 ]
             )
 
+    # Embed plots from image/ (relative paths for markdown viewers)
+    image_dir = path.parent / "image"
+    pngs = sorted(image_dir.glob("*.png")) if image_dir.is_dir() else []
+    if pngs:
+        lines.extend(["## 可视化", ""])
+        for png in pngs:
+            rel = f"image/{png.name}"
+            lines.append(f"### `{png.name}`")
+            lines.append("")
+            lines.append(f"![{png.stem}]({rel})")
+            lines.append("")
+    else:
+        lines.extend(
+            [
+                "## 可视化",
+                "",
+                "_暂无图（跑完出图后会写入本段；或执行 refresh 重新生成 summary.md）。_",
+                "",
+            ]
+        )
+
     lines.extend(
         [
             "## 同目录其它产物",
             "",
             "- `metrics.csv` / `summary.json`：全字段明细",
-            "- `image/`：对比曲线",
+            "- `image/`：对比曲线（已嵌入上方）",
             "- `logs/console.log`：完整终端输出",
             "- `raw/`：各档 AIPerf 原始 export",
             "",
@@ -299,17 +320,63 @@ def write_summary_md(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def refresh_summary_md(
+    run_dir: Path,
+    *,
+    title: str,
+    ttft_p99_ms: float,
+    tpot_p99_ms: float,
+    highlight_kv: bool = False,
+) -> None:
+    """Rewrite summary.md from existing summary.json (e.g. after plots are ready)."""
+    rows_path = run_dir / "summary.json"
+    if not rows_path.exists():
+        raise FileNotFoundError(f"missing {rows_path}")
+    rows = json.loads(rows_path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        rows = [rows]
+    for row in rows:
+        row["sla_pass"] = sla_pass(row, ttft_p99_ms, tpot_p99_ms)
+    write_summary_md(
+        rows,
+        run_dir / "summary.md",
+        title=title,
+        ttft_p99_ms=ttft_p99_ms,
+        tpot_p99_ms=tpot_p99_ms,
+        highlight_kv=highlight_kv,
+    )
+
+
 def main() -> None:
-    """CLI entry: append one export into run metrics artifacts."""
+    """CLI: append one export, or --refresh-md after plots."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--export-json", required=True, type=Path)
     parser.add_argument("--run-dir", required=True, type=Path)
-    parser.add_argument("--meta-json", required=True, help="JSON object of run tags")
     parser.add_argument("--ttft-p99-ms", type=float, default=500.0)
     parser.add_argument("--tpot-p99-ms", type=float, default=50.0)
     parser.add_argument("--title", default="Benchmark summary")
     parser.add_argument("--highlight-kv", action="store_true")
+    parser.add_argument(
+        "--refresh-md",
+        action="store_true",
+        help="Rewrite summary.md from summary.json (embed image/*.png)",
+    )
+    parser.add_argument("--export-json", type=Path)
+    parser.add_argument("--meta-json", help="JSON object of run tags")
     args = parser.parse_args()
+
+    if args.refresh_md:
+        refresh_summary_md(
+            args.run_dir,
+            title=args.title,
+            ttft_p99_ms=args.ttft_p99_ms,
+            tpot_p99_ms=args.tpot_p99_ms,
+            highlight_kv=args.highlight_kv,
+        )
+        print(f"[summary] refreshed {args.run_dir / 'summary.md'}")
+        return
+
+    if args.export_json is None or args.meta_json is None:
+        parser.error("--export-json and --meta-json required unless --refresh-md")
 
     meta = json.loads(args.meta_json)
     row = extract_row(args.export_json, meta)

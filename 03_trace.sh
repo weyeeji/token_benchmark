@@ -134,4 +134,6 @@ python3 "${SCRIPT_DIR}/lib/plot_metrics.py" \
   --out-dir "${RUN_DIR}/image" \
   --mode trace || true
 
+refresh_summary_md "${RUN_DIR}" "03_trace" 1 || true
+
 echo "[done] results: ${RUN_DIR}"
